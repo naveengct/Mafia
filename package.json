@@ -1,0 +1,13 @@
+{
+  "name": "mafia-party",
+  "version": "1.0.0",
+  "description": "A voting companion for the party game Mafia: host a game, share a link, players vote from their phones.",
+  "license": "MIT",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
