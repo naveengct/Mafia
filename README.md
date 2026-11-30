@@ -30,7 +30,8 @@ Anyone on the same Wi-Fi can join through the address the server prints, for exa
 Things worth knowing:
 
 - **The host link is the key to the game.** Whoever has it can run the game. The browser that created the game remembers it, and **Copy my host link** lets the host move to another device.
-- A player who loses their page can get back in by opening the link and typing the same name.
+- A name belongs to whoever joined with it first. A player who loses their page (new phone, cleared browser) asks the host to remove them, then joins again.
+- Guessing game codes gets an address locked out for a minute after 30 wrong tries, and a code on its own shows nothing about a game until you join it.
 - A game is deleted after 24 hours without activity.
 
 ## Put it on the internet

@@ -114,11 +114,11 @@ async function tick() {
     const r = await fetch('/api/state?game=' + GAME + '&v=' + ver, { headers: { 'x-host-key': key } });
     if (r.status === 204) return;
     const s = await r.json();
-    if (r.status === 403 || r.status === 404) { if (view !== 'locked') renderLocked(s.error); return; }
+    if (r.status === 403 || r.status === 404) { if (view !== 'locked') renderLocked(s.error); clearInterval(timer); return; } // nothing more to ask for
     if (!r.ok) return;
     ver = s.v;
     render(s);
   } catch (e) {} // offline for a moment: try again on the next tick
 }
+const timer = setInterval(tick, 1000);
 tick();
-setInterval(tick, 1000);

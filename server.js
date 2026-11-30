@@ -18,9 +18,10 @@ const MAX_PLAYERS = 60; // per game
 const MAX_GAMES = 5000;
 const IDLE_MS = 24 * 60 * 60 * 1000; // games untouched for a day are deleted
 const JOINS_PER_MINUTE = 40; // per IP, covers creating and joining games
+const MISSES_PER_MINUTE = 30; // per IP, wrong game codes and wrong keys; past this, guessing is locked out for the rest of the minute
 
 // ---------- games ----------
-// game: { code, key, players: [{ id, name, alive }], votes: { voterId: [targetId] }, voting, lastResult, winner, v, active }
+// game: { code, key, players: [{ id, token, name, alive }], votes: { voterId: [targetId] }, voting, lastResult, winner, v, active }
 const games = new Map();
 const SAVE_FILE = path.join(DATA_DIR, 'games.json');
 
@@ -65,6 +66,9 @@ function newGame() {
 }
 
 const byId = (g, id) => g.players.find((p) => p.id === id);
+// A player's id is public: everyone at the table sees it. Their token is private, and is what proves who they are.
+const byToken = (g, token) => (typeof token === 'string' && token && g.players.find((p) => p.token === token)) || null;
+const newToken = () => crypto.randomBytes(16).toString('base64url');
 // You cannot vote for yourself, so with few players left there may be fewer than PICKS people to choose from.
 const picksFor = (aliveCount) => Math.max(0, Math.min(PICKS, aliveCount - 1));
 // Has this player used all their picks?
@@ -86,12 +90,15 @@ function tally(g) {
 }
 
 // What one client is allowed to see. Vote counts and who voted for whom go to the host only.
-function view(g, isHost, id, base) {
+// Someone who has not joined (and is not the host) learns only that the game exists.
+function view(g, isHost, me, base) {
+  if (!isHost && !me) return { v: g.v, code: g.code, me: null };
+  const id = me ? me.id : '';
   const alive = g.players.filter((p) => p.alive);
   const s = {
     v: g.v,
     code: g.code,
-    me: byId(g, id) || null,
+    me: me ? { id: me.id, name: me.name, alive: me.alive } : null,
     players: g.players.map((p) => ({ id: p.id, name: p.name, alive: p.alive })),
     voting: g.voting,
     picks: picksFor(alive.length),
@@ -114,16 +121,18 @@ const playerActions = new Map(Object.entries({
   join(g, { name }) {
     name = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 20);
     if (!name) return 'Enter a name';
-    // Same name gets you back in as the same player (new phone, cleared browser).
+    // A name belongs to whoever joined with it first. Typing someone's name does not make you them.
     const existing = g.players.find((p) => p.name.toLowerCase() === name.toLowerCase());
-    if (existing) return { id: existing.id };
+    if (existing && existing.token) return 'That name is taken. If it is yours, ask the host to remove you, then join again.';
+    if (existing) return { token: (existing.token = newToken()) }; // saved before players had tokens: first to return claims it
     if (g.players.length >= MAX_PLAYERS) return 'This game is full';
-    const p = { id: crypto.randomUUID(), name, alive: true };
+    const p = { id: crypto.randomUUID(), token: newToken(), name, alive: true };
     g.players.push(p);
-    return { id: p.id };
+    return { token: p.token };
   },
-  vote(g, { id, target }) {
-    const me = byId(g, id);
+  vote(g, { token, target }) {
+    const me = byToken(g, token);
+    const id = me && me.id;
     const t = byId(g, target);
     if (!g.voting) return 'Voting is closed';
     if (!me || !me.alive) return 'You cannot vote';
@@ -207,11 +216,24 @@ function allow(req) {
   if (!h || h.reset < now) hits.set(ip, (h = { n: 0, reset: now + 60000 }));
   return ++h.n <= JOINS_PER_MINUTE;
 }
-setInterval(() => { const now = Date.now(); for (const [ip, h] of hits) if (h.reset < now) hits.delete(ip); }, 60000).unref();
+// Guessing game codes: every wrong code or wrong key counts as a miss. Too many, and that address gets no answers
+// about games it is not already part of. Players and hosts in a real game are never affected.
+const misses = new Map(); // ip -> { n, reset }
+const missed = (req) => {
+  const ip = clientIp(req), now = Date.now();
+  let h = misses.get(ip);
+  if (!h || h.reset < now) misses.set(ip, (h = { n: 0, reset: now + 60000 }));
+  h.n++;
+};
+const guessing = (req) => { const h = misses.get(clientIp(req)); return !!h && h.reset >= Date.now() && h.n > MISSES_PER_MINUTE; };
+setInterval(() => {
+  const now = Date.now();
+  for (const m of [hits, misses]) for (const [ip, h] of m) if (h.reset < now) m.delete(ip);
+}, 60000).unref();
 
 const PUBLIC = path.join(__dirname, 'public');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
-const ASSETS = new Set(['/style.css', '/shared.js', '/home.js', '/player.js', '/host.js']);
+const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml' };
+const ASSETS = new Set(['/style.css', '/shared.js', '/home.js', '/player.js', '/host.js', '/favicon.svg']);
 function sendFile(res, name) {
   fs.readFile(path.join(PUBLIC, name), (err, data) => {
     if (err) return send(res, 404, { error: 'Not found' });
@@ -243,14 +265,18 @@ function get(req, res, url) {
   if (/^\/host\/\d{4,6}$/.test(p)) return sendFile(res, 'host.html');
   if (ASSETS.has(p)) return sendFile(res, p.slice(1));
   if (p === '/healthz') return send(res, 200, { ok: true, games: games.size });
+  if (p === '/favicon.ico') { res.writeHead(302, { Location: '/favicon.svg' }); return res.end(); }
   if (p === '/api/state') {
     const g = games.get(url.searchParams.get('game'));
-    if (!g) return send(res, 404, NO_GAME);
     const key = req.headers['x-host-key'];
-    if (key !== undefined && !isHostKey(g, key)) return send(res, 403, { error: 'Not the host of this game' });
+    const isHost = !!g && key !== undefined && isHostKey(g, key);
+    const me = g ? byToken(g, url.searchParams.get('token')) : null;
+    if (!isHost && !me && guessing(req)) return send(res, 429, TOO_MANY);
+    if (!g) { missed(req); return send(res, 404, NO_GAME); }
+    if (key !== undefined && !isHost) { missed(req); return send(res, 403, { error: 'Not the host of this game' }); }
     // Nothing new since the version the client already has: an empty reply keeps polling cheap.
     if (url.searchParams.get('v') === String(g.v)) return send(res, 204);
-    return send(res, 200, view(g, key !== undefined, url.searchParams.get('id'), baseUrl(req)));
+    return send(res, 200, view(g, isHost, me, baseUrl(req)));
   }
   send(res, 404, { error: 'Not found' });
 }
@@ -268,8 +294,10 @@ function post(req, res, url, body) {
   if (!act) return send(res, 404, { error: 'Not found' });
   if (p === '/api/join' && !allow(req)) return send(res, 429, TOO_MANY);
   const g = games.get(String(body.game));
-  if (!g) return send(res, 404, NO_GAME);
-  if (asHost && !isHostKey(g, req.headers['x-host-key'])) return send(res, 403, { error: 'Not the host of this game' });
+  const isHost = !!g && asHost && isHostKey(g, req.headers['x-host-key']);
+  if (!isHost && !(g && byToken(g, body.token)) && guessing(req)) return send(res, 429, TOO_MANY);
+  if (!g) { missed(req); return send(res, 404, NO_GAME); }
+  if (asHost && !isHost) { missed(req); return send(res, 403, { error: 'Not the host of this game' }); }
   const out = act(g, body);
   if (typeof out === 'string') return send(res, 400, { error: out });
   changed(g);

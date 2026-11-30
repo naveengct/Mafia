@@ -1,10 +1,10 @@
 // Player page: /g/<code>. Join with a name, vote when the host opens a vote.
 const GAME = location.pathname.split('/')[2];
-const ID_KEY = 'mafia:' + GAME;
+const TOKEN_KEY = 'mafiaToken:' + GAME;
 const app = document.getElementById('app');
 
-let id = null;
-try { id = localStorage.getItem(ID_KEY) || localStorage.getItem('mafiaId'); } catch (e) {} // 'mafiaId': games started before codes were per-game
+let token = null;     // private: proves which player this browser is. Never shown to other players.
+try { token = localStorage.getItem(TOKEN_KEY); } catch (e) {}
 let ver = '';         // version of the state we last drew; the server replies "nothing new" when it matches
 let prev = null;      // previous state, to spot what just happened
 let view = '';        // which screen is showing; entrance animations play when it changes
@@ -14,15 +14,15 @@ async function join() {
   const name = document.getElementById('name').value;
   try {
     const r = await post('/api/join', { game: GAME, name });
-    id = r.id;
-    try { localStorage.setItem(ID_KEY, id); } catch (e) {}
+    token = r.token;
+    try { localStorage.setItem(TOKEN_KEY, token); } catch (e) {}
     ver = ''; sfx.noir(); tick();
   } catch (e) { document.getElementById('err').textContent = e.message; shake(); buzz(120); sfx.thud(); }
 }
 async function vote(target, x, y) {
   const undo = prev && prev.myVotes.includes(target);
   if (undo) { sfx.thud(); shake(); } else { justVoted = target; randomFx(x, y); }
-  try { await post('/api/vote', { game: GAME, id, target }); } catch (e) { justVoted = false; toast(esc(e.message)); }
+  try { await post('/api/vote', { game: GAME, token, target }); } catch (e) { justVoted = false; toast(esc(e.message)); }
   tick();
 }
 document.addEventListener('click', (e) => {
@@ -54,7 +54,7 @@ function render(s) {
       '<div class="gamecode">Game<b>' + esc(s.code) + '</b></div>' +
       '<label class="field">Your name<input id="name" maxlength="20" placeholder="Type it here" autocomplete="off"></label>' +
       '<div class="err" id="err"></div><button class="btn" data-act="join">Join game</button>' +
-      '<p class="hint">Already playing? Use the same name to carry on.</p>';
+      '<p class="hint">Lost your place? Ask the host to remove you, then join again.</p>';
     return;
   }
 
@@ -106,14 +106,14 @@ function render(s) {
 
 async function tick() {
   try {
-    const r = await fetch('/api/state?game=' + GAME + '&id=' + encodeURIComponent(id || '') + '&v=' + ver);
+    const r = await fetch('/api/state?game=' + GAME + '&token=' + encodeURIComponent(token || '') + '&v=' + ver);
     if (r.status === 204) return;
     const s = await r.json();
-    if (r.status === 404) { if (view !== 'gone') renderGone(s.error); return; }
+    if (r.status === 404) { if (view !== 'gone') renderGone(s.error); clearInterval(timer); return; } // the game is over: stop asking
     if (!r.ok) return;
     ver = s.v;
     render(s);
   } catch (e) {} // offline for a moment: try again on the next tick
 }
+const timer = setInterval(tick, 1000);
 tick();
-setInterval(tick, 1000);
